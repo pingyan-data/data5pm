@@ -66,6 +66,9 @@ function shortLabel(id: string, title: string): string {
   return OTHER[id] ?? title;
 }
 
+// Series kept in the snapshot but not shown on the page.
+const HIDDEN = new Set(['se_kpif']);
+
 const MONTHS: Record<string, number> = { monthly: 1, quarterly: 3, 'half-yearly': 6, annual: 12 };
 
 function baseYear(points: Point[], frequency: string): number {
@@ -82,7 +85,7 @@ export function loadCorrelated() {
     if (!key) throw new Error(`correlated: missing ${name}.csv`);
     return parseCsv(files[key]);
   };
-  const meta = csv('series');
+  const meta = csv('series').filter((m) => !HIDDEN.has(m.series_id));
   const srcById = new Map(sources.map((s) => [s.id, s]));
 
   const series: Series[] = meta.map((m) => {

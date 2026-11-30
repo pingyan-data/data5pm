@@ -17,7 +17,8 @@ const { canOriginal } = resolve(selected, 'index');
 const groups = (['Sweden', 'Global'] as const).map((g) => ({ name: g, items: series.filter((s) => s.group === g) }));
 const repo = snapshot.repo;
 const sha = snapshot.sha;
-const srcById = Object.fromEntries(sources.map((s) => [s.id, s]));
+const used = new Set(series.map((s) => s.sourceId));
+const srcById = Object.fromEntries(sources.filter((s) => used.has(s.id)).map((s) => [s.id, s]));
 const payload = { series, sources: srcById, repo, sha, max: MAX, defaults: DEFAULTS };
 ---
 <Base title="Correlated">
