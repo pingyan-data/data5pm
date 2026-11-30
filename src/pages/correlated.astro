@@ -1,0 +1,251 @@
+---
+import Base from '../layouts/Base.astro';
+import { loadCorrelated } from '../lib/correlated';
+import { renderChart, renderTable, resolve, swatch } from '../lib/correlated-chart';
+
+const { series, sources, snapshot } = loadCorrelated();
+const MAX = 10;
+const DEFAULTS = ['cinema_visits', 'svenskaspel_lotteries', 'se_hcons_cp11_fixed'];
+const selected = series.filter((s) => DEFAULTS.includes(s.id));
+
+// First render at a nominal size; the script redraws at the real width (same aspect ratio, so no layout shift).
+const W = 640, H = 480;
+const first = renderChart(selected, 'index', W, H);
+const firstTable = renderTable(selected, 'index');
+const { canOriginal } = resolve(selected, 'index');
+
+const groups = (['Sweden', 'Global'] as const).map((g) => ({ name: g, items: series.filter((s) => s.group === g) }));
+const repo = snapshot.repo;
+const sha = snapshot.sha;
+const srcById = Object.fromEntries(sources.map((s) => [s.id, s]));
+const payload = { series, sources: srcById, repo, sha, max: MAX, defaults: DEFAULTS };
+---
+<Base title="Correlated">
+  <h1>Correlated</h1>
+  <!-- TODO: Ping writes this text -->
+  <p class="muted">Placeholder text.</p>
+
+  <div class="layout">
+    <figure class="chart-col">
+      <fieldset class="mode" id="mode" style={canOriginal ? undefined : 'visibility: hidden'}>
+        <legend class="visually-hidden">Values</legend>
+        <label><input type="radio" name="mode" value="index" checked /> Index</label>
+        <label><input type="radio" name="mode" value="original" /> Original values</label>
+      </fieldset>
+
+      <div class="chart" id="chart">
+        <svg id="chart-svg" role="img" aria-label={first.aria} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" set:html={first.svg} />
+        <div class="tip" id="tip" aria-hidden="true" hidden></div>
+      </div>
+      <p class="note muted" id="chart-note" aria-live="polite"></p>
+
+      <div class="visually-hidden"><table id="chart-table" set:html={firstTable} /></div>
+    </figure>
+
+    <div class="picker">
+      {groups.map((g) => (
+        <fieldset>
+          <legend>{g.name}</legend>
+          {g.items.map((s) => {
+            const i = selected.indexOf(s);
+            return (
+              <label class="item" data-id={s.id}>
+                <input type="checkbox" value={s.id} checked={i >= 0} />
+                <svg class="swatch" viewBox="0 0 24 10" width="24" height="10" aria-hidden="true" set:html={i >= 0 ? swatch(i) : ''} />
+                <span>{s.label}</span>
+              </label>
+            );
+          })}
+        </fieldset>
+      ))}
+      <p class="note muted" id="limit-note" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <section class="sources">
+    <h2>Sources</h2>
+    <ul id="source-list">
+      {selected.map((s) => {
+        const src = srcById[s.sourceId];
+        return (
+          <li>
+            <strong>{s.label}</strong>. {src.publisher}, <a href={src.url}>{src.title}</a>.
+            Data file: <a href={`${repo}/blob/${sha}/clean/${s.sourceId}.csv`}>clean/{s.sourceId}.csv</a>
+            {s.notes && <span class="muted"> {s.notes}</span>}
+          </li>
+        );
+      })}
+    </ul>
+    <p class="muted">
+      Snapshot of <a href={`${repo}/tree/${sha}`}>correlated-data at {sha.slice(0, 7)}</a>, copied {snapshot.copied_at.slice(0, 10)}.
+    </p>
+  </section>
+
+  <script type="application/json" id="correlated-data" set:html={JSON.stringify(payload).replace(/</g, '\\u003c')} />
+</Base>
+
+<script>
+  import type { Series } from '../lib/correlated';
+  import { renderChart, renderTable, resolve, swatch, type Mode, type HoverPoint } from '../lib/correlated-chart';
+
+  const el = document.getElementById('correlated-data');
+  if (el) {
+    const data = JSON.parse(el.textContent || '{}') as {
+      series: Series[]; sources: Record<string, { title: string; publisher: string; url: string }>;
+      repo: string; sha: string; max: number; defaults: string[];
+    };
+    const byId = new Map(data.series.map((s) => [s.id, s]));
+    const chart = document.getElementById('chart')!;
+    const svg = document.getElementById('chart-svg') as unknown as SVGSVGElement;
+    const tip = document.getElementById('tip')!;
+    const table = document.getElementById('chart-table')!;
+    const note = document.getElementById('chart-note')!;
+    const limitNote = document.getElementById('limit-note')!;
+    const modeBox = document.getElementById('mode')!;
+    const sourceList = document.getElementById('source-list')!;
+    const boxes = [...document.querySelectorAll<HTMLInputElement>('.picker input[type=checkbox]')];
+    const radios = [...document.querySelectorAll<HTMLInputElement>('#mode input[type=radio]')];
+
+    let wanted: Mode = 'index';
+    let hover: HoverPoint[] = [];
+    const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+
+    const selected = () => data.series.filter((s) => boxes.some((b) => b.checked && b.value === s.id));
+
+    function highlight(id: string | null) {
+      if (id) svg.setAttribute('data-active', id); else svg.removeAttribute('data-active');
+      svg.querySelectorAll('[data-id]').forEach((n) => n.classList.toggle('on', n.getAttribute('data-id') === id));
+    }
+
+    function draw() {
+      const sel = selected();
+      const r = chart.getBoundingClientRect();
+      const W = Math.max(200, Math.round(r.width)), H = Math.max(150, Math.round(r.height));
+      const charW = parseFloat(getComputedStyle(svg).fontSize || '14') * 0.55;
+      const out = renderChart(sel, wanted, W, H, charW);
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      svg.innerHTML = out.svg;
+      svg.setAttribute('aria-label', out.aria);
+      hover = out.hover;
+      table.innerHTML = renderTable(sel, wanted);
+
+      const { canOriginal, skipped, mode } = resolve(sel, wanted);
+      modeBox.style.visibility = canOriginal ? 'visible' : 'hidden';
+      radios.forEach((x) => { x.checked = x.value === mode; });
+      note.textContent = skipped.length ? `Not shown as an index (a rate): ${skipped.map((s) => s.label).join(', ')}.` : '';
+
+      // swatches and the 10-series limit
+      boxes.forEach((b) => {
+        const i = sel.findIndex((s) => s.id === b.value);
+        const sw = b.parentElement!.querySelector('.swatch')!;
+        sw.innerHTML = i >= 0 ? swatch(i) : '';
+        b.disabled = !b.checked && sel.length >= data.max;
+      });
+      limitNote.textContent = sel.length >= data.max ? `Up to ${data.max} series at a time.` : '';
+
+      sourceList.innerHTML = sel.map((s) => {
+        const src = data.sources[s.sourceId];
+        return `<li><strong>${esc(s.label)}</strong>. ${esc(src.publisher)}, <a href="${esc(src.url)}">${esc(src.title)}</a>. `
+          + `Data file: <a href="${data.repo}/blob/${data.sha}/clean/${s.sourceId}.csv">clean/${s.sourceId}.csv</a>`
+          + (s.notes ? `<span class="muted"> ${esc(s.notes)}</span>` : '') + '</li>';
+      }).join('');
+      tip.hidden = true;
+    }
+
+    function onMove(ev: PointerEvent) {
+      if (!hover.length) return;
+      const r = svg.getBoundingClientRect();
+      const px = ev.clientX - r.left, py = ev.clientY - r.top;
+      let best: HoverPoint | null = null, bd = Infinity;
+      for (const h of hover) {
+        const d = (h.x - px) ** 2 + ((h.y - py) * 0.6) ** 2;
+        if (d < bd) { bd = d; best = h; }
+      }
+      if (!best) return;
+      highlight(best.id);
+      const dot = svg.querySelector('.dot');
+      dot?.setAttribute('cx', String(best.x));
+      dot?.setAttribute('cy', String(best.y));
+      dot?.setAttribute('visibility', 'visible');
+      const [name, when, val] = best.text.split('\n');
+      tip.innerHTML = `<strong>${esc(name)}</strong><br>${esc(when)}: ${esc(val)}`;
+      tip.hidden = false;
+      const left = Math.min(best.x + 12, r.width - tip.offsetWidth - 4);
+      tip.style.left = `${Math.max(0, left)}px`;
+      tip.style.top = `${Math.max(0, best.y - tip.offsetHeight - 10)}px`;
+    }
+    function onLeave() {
+      highlight(null);
+      tip.hidden = true;
+      svg.querySelector('.dot')?.setAttribute('visibility', 'hidden');
+    }
+
+    svg.addEventListener('pointermove', onMove);
+    svg.addEventListener('pointerleave', onLeave);
+    boxes.forEach((b) => b.addEventListener('change', draw));
+    radios.forEach((x) => x.addEventListener('change', () => { if (x.checked) { wanted = x.value as Mode; draw(); } }));
+    document.querySelectorAll<HTMLLabelElement>('.picker .item').forEach((l) => {
+      const id = l.dataset.id!;
+      const on = () => { if (byId.has(id)) highlight(id); };
+      l.addEventListener('pointerenter', on);
+      l.addEventListener('pointerleave', () => highlight(null));
+      l.querySelector('input')!.addEventListener('focus', on);
+      l.querySelector('input')!.addEventListener('blur', () => highlight(null));
+    });
+    new ResizeObserver(() => draw()).observe(chart);
+    draw();
+  }
+</script>
+
+<style>
+  h1 { margin-bottom: 2rem; }
+
+  .layout { display: grid; gap: 1.5rem; }
+  @media (min-width: 40rem) {
+    .layout { grid-template-columns: 2fr 1fr; align-items: start; }
+  }
+
+  .chart-col { margin: 0; min-width: 0; }
+  .chart { position: relative; aspect-ratio: 4 / 3; width: 100%; }
+  .chart svg { display: block; width: 100%; height: 100%; overflow: visible; font-size: 0.875rem; }
+
+  .mode { border: 0; margin: 0 0 0.5rem; padding: 0; display: flex; gap: 1rem; font-size: 0.875rem; color: var(--muted); }
+  .note { font-size: 0.875rem; margin: 0.5rem 0 0; min-height: 1.6em; }
+
+  .picker fieldset { border: 0; margin: 0 0 1rem; padding: 0; }
+  .picker legend { font-weight: 500; padding: 0; margin-bottom: 0.35rem; }
+  .item { display: flex; align-items: center; gap: 0.5rem; font-size: 0.875rem; line-height: 1.6; cursor: pointer; }
+  .item input { margin: 0; flex: none; }
+  .item input:disabled + .swatch + span { color: var(--faint); }
+  .item input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .swatch { flex: none; overflow: visible; }
+
+  .tip {
+    position: absolute; pointer-events: none; z-index: 1;
+    background: var(--bg); color: var(--ink); border: 1px solid var(--rule);
+    padding: 0.35rem 0.5rem; font-size: 0.875rem; line-height: 1.4; white-space: nowrap;
+  }
+
+  .sources { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--rule); }
+  .sources h2 { font-size: 1.125rem; margin-bottom: 0.5rem; }
+  .sources ul { margin: 0 0 1rem; padding-left: 1.25rem; font-size: 0.875rem; }
+  .sources li { margin-bottom: 0.5rem; }
+  .sources p { font-size: 0.875rem; }
+
+  /* chart marks: greyscale from global.css only */
+  .chart :global(.band) { fill: var(--wash); }
+  .chart :global(.band-label), .chart :global(.tick) { fill: var(--muted); }
+  .chart :global(.end-label) { fill: var(--ink); }
+  .chart :global(.grid) { stroke: var(--rule); stroke-width: 1; }
+  .chart :global(.grid.base) { stroke: var(--faint); }
+  .chart :global(.axis) { stroke: var(--faint); stroke-width: 1; }
+  .chart :global(.line) { fill: none; stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; }
+  :global(.s-ink) { stroke: var(--ink); }
+  :global(.s-muted) { stroke: var(--muted); }
+  :global(.s-faint) { stroke: var(--faint); }
+  .swatch :global(line) { stroke-width: 2; }
+  .chart :global(svg[data-active] .line:not(.on)), .chart :global(svg[data-active] .end-label:not(.on)) { opacity: 0.25; }
+  .chart :global(.line.on) { stroke-width: 3; }
+  .chart :global(.end-label.on) { font-weight: 500; }
+  .chart :global(.dot) { fill: var(--ink); }
+</style>

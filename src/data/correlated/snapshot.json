@@ -1,0 +1,8 @@
+{
+  "repo": "https://github.com/pingyan-data/correlated-data",
+  "branch": "gambling-cinema",
+  "sha": "dac617c3c7c8609e4478fdc6f4f8b3e8468aa112",
+  "commit_date": "2026-11-29T23:11:17+01:00",
+  "copied_at": "2026-11-29T22:11:43Z",
+  "files": "clean/*.csv copied unchanged; sources.json is the id, title, publisher and url of the matching sources.yaml entries"
+}
